@@ -1,0 +1,298 @@
+import React, { useEffect, useRef, useState } from 'react';
+import * as d3 from 'd3';
+
+const NetworkGraph = () => {
+  const svgRef = useRef();
+  const containerRef = useRef();
+  const [dimensions, setDimensions] = useState({ width: 0, height: 0 });
+  const [hoveredNode, setHoveredNode] = useState(null);
+  const [activeCluster, setActiveCluster] = useState(null);
+
+  const data = {
+    nodes: [
+      { id: 'tool-a', label: 'Tool A', cluster: 'Primary Product State', size: 'very large', importance: 100 },
+      { id: 'shadow-systems', label: 'Shadow Systems', cluster: 'Shadow Infrastructure', size: 'very large', importance: 100 },
+      { id: 'residual-usage', label: 'Residual Usage', cluster: 'Primary Product State', size: 'medium', importance: 60 },
+      { id: 'champion-left', label: 'Champion Left', cluster: 'Organizational Drift', size: 'large', importance: 80 },
+      { id: 'ownership-vacuum', label: 'Ownership Vacuum', cluster: 'Organizational Drift', size: 'medium', importance: 60 },
+      { id: 'narrative-drift', label: 'Narrative Drift', cluster: 'Narrative & Meaning Shift', size: 'medium', importance: 60 },
+      { id: 'workflow-thinking', label: 'Workflow Thinking', cluster: 'Shadow Infrastructure', size: 'large', importance: 80 },
+      { id: 'legal-security', label: 'Legal / Security Constraints', cluster: 'Constraints & Friction', size: 'small', importance: 40 },
+      { id: 'cheap-renewal', label: 'Cheap Renewal', cluster: 'Constraints & Friction', size: 'small', importance: 40 },
+      { id: 'reporting-only', label: 'Reporting-Only Use', cluster: 'Primary Product State', size: 'small', importance: 40 }
+    ],
+    links: [
+      { source: 'tool-a', target: 'residual-usage' },
+      { source: 'residual-usage', target: 'reporting-only' },
+      { source: 'tool-a', target: 'shadow-systems' },
+      { source: 'shadow-systems', target: 'workflow-thinking' },
+      { source: 'champion-left', target: 'ownership-vacuum' },
+      { source: 'ownership-vacuum', target: 'shadow-systems' },
+      { source: 'narrative-drift', target: 'shadow-systems' },
+      { source: 'legal-security', target: 'shadow-systems' },
+      { source: 'cheap-renewal', target: 'residual-usage' },
+      { source: 'narrative-drift', target: 'tool-a' }
+    ]
+  };
+
+  const clusters = {
+    'Primary Product State': '#2e4057',
+    'Shadow Infrastructure': '#8b6f47',
+    'Organizational Drift': '#6b4c5c',
+    'Narrative & Meaning Shift': '#4a5d5a',
+    'Constraints & Friction': '#5a5a5a'
+  };
+
+  useEffect(() => {
+    const updateDimensions = () => {
+      if (containerRef.current) {
+        const { width, height } = containerRef.current.getBoundingClientRect();
+        setDimensions({ width, height: height || 600 });
+      }
+    };
+
+    updateDimensions();
+    window.addEventListener('resize', updateDimensions);
+    return () => window.removeEventListener('resize', updateDimensions);
+  }, []);
+
+  useEffect(() => {
+    if (!dimensions.width || !dimensions.height) return;
+
+    const svg = d3.select(svgRef.current);
+    svg.selectAll('*').remove();
+
+    const g = svg.append('g');
+
+    const zoom = d3.zoom()
+      .scaleExtent([0.5, 3])
+      .on('zoom', (event) => {
+        g.attr('transform', event.transform);
+      });
+
+    svg.call(zoom);
+
+    const filteredNodes = activeCluster 
+      ? data.nodes.filter(n => n.cluster === activeCluster)
+      : data.nodes;
+    
+    const filteredNodeIds = new Set(filteredNodes.map(n => n.id));
+    const filteredLinks = data.links.filter(l => 
+      filteredNodeIds.has(l.source.id || l.source) && 
+      filteredNodeIds.has(l.target.id || l.target)
+    );
+
+    const simulation = d3.forceSimulation(filteredNodes)
+      .force('link', d3.forceLink(filteredLinks)
+        .id(d => d.id)
+        .distance(100))
+      .force('charge', d3.forceManyBody().strength(-400))
+      .force('center', d3.forceCenter(dimensions.width / 2, dimensions.height / 2))
+      .force('collision', d3.forceCollide().radius(d => d.importance * 0.6));
+
+    const link = g.append('g')
+      .selectAll('line')
+      .data(filteredLinks)
+      .join('line')
+      .attr('stroke', '#d0d0d0')
+      .attr('stroke-width', 1.5)
+      .attr('opacity', 0.6);
+
+    const node = g.append('g')
+      .selectAll('g')
+      .data(filteredNodes)
+      .join('g')
+      .call(d3.drag()
+        .on('start', dragstarted)
+        .on('drag', dragged)
+        .on('end', dragended));
+
+    node.append('circle')
+      .attr('r', d => d.importance * 0.5)
+      .attr('fill', d => clusters[d.cluster])
+      .attr('stroke', '#fff')
+      .attr('stroke-width', 2)
+      .style('cursor', 'pointer');
+
+    node.append('text')
+      .text(d => d.label)
+      .attr('text-anchor', 'middle')
+      .attr('dy', d => d.importance * 0.5 + 16)
+      .attr('font-size', '11px')
+      .attr('font-family', 'system-ui, -apple-system, sans-serif')
+      .attr('fill', '#333')
+      .style('pointer-events', 'none');
+
+    node.on('mouseenter', function(event, d) {
+      setHoveredNode(d.id);
+      
+      node.selectAll('circle')
+        .transition()
+        .duration(200)
+        .attr('opacity', n => {
+          const isConnected = filteredLinks.some(l => 
+            (l.source.id === d.id && l.target.id === n.id) ||
+            (l.target.id === d.id && l.source.id === n.id) ||
+            n.id === d.id
+          );
+          return isConnected ? 1 : 0.2;
+        });
+
+      link.transition()
+        .duration(200)
+        .attr('opacity', l => 
+          (l.source.id === d.id || l.target.id === d.id) ? 0.8 : 0.1
+        );
+    })
+    .on('mouseleave', function() {
+      setHoveredNode(null);
+      
+      node.selectAll('circle')
+        .transition()
+        .duration(200)
+        .attr('opacity', 1);
+
+      link.transition()
+        .duration(200)
+        .attr('opacity', 0.6);
+    });
+
+    simulation.on('tick', () => {
+      link
+        .attr('x1', d => d.source.x)
+        .attr('y1', d => d.source.y)
+        .attr('x2', d => d.target.x)
+        .attr('y2', d => d.target.y);
+
+      node.attr('transform', d => `translate(${d.x},${d.y})`);
+    });
+
+    function dragstarted(event, d) {
+      if (!event.active) simulation.alphaTarget(0.3).restart();
+      d.fx = d.x;
+      d.fy = d.y;
+    }
+
+    function dragged(event, d) {
+      d.fx = event.x;
+      d.fy = event.y;
+    }
+
+    function dragended(event, d) {
+      if (!event.active) simulation.alphaTarget(0);
+      d.fx = null;
+      d.fy = null;
+    }
+
+  }, [dimensions, activeCluster]);
+
+  const hoveredNodeData = hoveredNode ? data.nodes.find(n => n.id === hoveredNode) : null;
+  const connectedNodes = hoveredNode 
+    ? data.links
+        .filter(l => l.source.id === hoveredNode || l.target.id === hoveredNode)
+        .map(l => l.source.id === hoveredNode ? l.target.id : l.source.id)
+    : [];
+
+  return (
+    <div style={{ width: '100%', height: '100vh', position: 'relative', fontFamily: 'system-ui, -apple-system, sans-serif' }} ref={containerRef}>
+      <div style={{ 
+        position: 'absolute', 
+        top: 20, 
+        left: 20, 
+        background: 'rgba(255,255,255,0.95)', 
+        padding: '16px 20px',
+        borderRadius: 4,
+        boxShadow: '0 2px 8px rgba(0,0,0,0.1)',
+        zIndex: 10,
+        maxWidth: 280
+      }}>
+        <div style={{ fontSize: 11, fontWeight: 600, marginBottom: 12, color: '#666', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+          Clusters
+        </div>
+        {Object.entries(clusters).map(([cluster, color]) => (
+          <div 
+            key={cluster}
+            onClick={() => setActiveCluster(activeCluster === cluster ? null : cluster)}
+            style={{ 
+              display: 'flex', 
+              alignItems: 'center', 
+              marginBottom: 8,
+              cursor: 'pointer',
+              opacity: activeCluster === null || activeCluster === cluster ? 1 : 0.4,
+              transition: 'opacity 0.2s'
+            }}
+          >
+            <div style={{ 
+              width: 14, 
+              height: 14, 
+              borderRadius: '50%', 
+              background: color,
+              marginRight: 10,
+              border: activeCluster === cluster ? '2px solid #000' : 'none'
+            }} />
+            <div style={{ fontSize: 13, color: '#333' }}>{cluster}</div>
+          </div>
+        ))}
+        {activeCluster && (
+          <div 
+            onClick={() => setActiveCluster(null)}
+            style={{ 
+              marginTop: 12, 
+              fontSize: 11, 
+              color: '#666', 
+              cursor: 'pointer',
+              textDecoration: 'underline'
+            }}
+          >
+            Clear filter
+          </div>
+        )}
+      </div>
+
+      {hoveredNodeData && (
+        <div style={{ 
+          position: 'absolute', 
+          top: 20, 
+          right: 20, 
+          background: 'rgba(255,255,255,0.95)', 
+          padding: '16px 20px',
+          borderRadius: 4,
+          boxShadow: '0 2px 8px rgba(0,0,0,0.1)',
+          zIndex: 10,
+          maxWidth: 280
+        }}>
+          <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 8, color: '#333' }}>
+            {hoveredNodeData.label}
+          </div>
+          <div style={{ fontSize: 12, color: '#666', marginBottom: 12 }}>
+            {hoveredNodeData.cluster}
+          </div>
+          {connectedNodes.length > 0 && (
+            <>
+              <div style={{ fontSize: 11, fontWeight: 600, marginBottom: 6, color: '#999', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                Connected to
+              </div>
+              {connectedNodes.map(nodeId => {
+                const node = data.nodes.find(n => n.id === nodeId);
+                return (
+                  <div key={nodeId} style={{ fontSize: 12, color: '#555', marginBottom: 4 }}>
+                    {node?.label}
+                  </div>
+                );
+              })}
+            </>
+          )}
+        </div>
+      )}
+
+      <svg 
+        ref={svgRef} 
+        width={dimensions.width} 
+        height={dimensions.height}
+        style={{ background: '#fafafa' }}
+      />
+    </div>
+  );
+};
+
+export default NetworkGraph;
